@@ -98,6 +98,48 @@ class JobDivaService:
         
         return {"primaryRecruiter": primary_recruiter, "assignedUsers": assigned_users}
 
+    def _extract_onsite_flexibility(self, job_data: Dict[str, Any]) -> str:
+        """
+        Extract onsite/remote flexibility from job data.
+        Checks multiple possible field names and patterns.
+        """
+        # Common field names that might contain remote/onsite info
+        possible_fields = [
+            "onsite flexibility",
+            "work location",
+            "location type", 
+            "remote option",
+            "telecommute",
+            "work arrangement",
+            "flexibility"
+        ]
+        
+        # Check each possible field
+        for field in possible_fields:
+            value = job_data.get(field)
+            if value and isinstance(value, str) and value.strip():
+                return value.strip()
+        
+        # Check address/city for explicit 'Remote'
+        address = (job_data.get("address1") or "").lower()
+        city = (job_data.get("city") or "").lower()
+        
+        if "remote" in address or "remote" in city:
+            return "Remote"
+
+        # Heuristic: If specific physical address is present, and no "Remote" keyword found above, assume Onsite
+        # (User reported '0% Remote' jobs often have specific addresses but missing explicit flexibility fields)
+        if job_data.get("address1") and job_data.get("city") and job_data.get("state"):
+             return "Onsite"
+
+        # Fallback: Check if job title or description hints at remote
+        title = (job_data.get("job title") or "").lower()
+        if "remote" in title:
+            return "Remote"
+        
+        return "Unspecified"
+
+
     async def get_job_by_id(self, job_id: str) -> Optional[Dict[str, Any]]:
         """Fetch a specific job by ID from JobDiva."""
         token = await self.authenticate()
@@ -194,17 +236,27 @@ class JobDivaService:
                 description = self._decode_html(raw_job_desc)
                 posting_description = self._decode_html(raw_posting_desc) if raw_posting_desc else None
                 
+                # Logic: Use Posting Description if available, else Job Description
+                final_description = posting_description if (posting_description and posting_description.strip()) else description
+
+                # Extract Financials EARLY to pass to LLM
+                pay_rate_min = j.get("minimum rate")
+                pay_rate_max = j.get("maximum rate")
+                pay_rate_currency = j.get("pay rate currency")
+                bill_rate_min = j.get("minimum bill rate")
+                bill_rate_max = j.get("maximum bill rate")
+                bill_rate_currency = j.get("bill rate currency")
+
                 # Use LLM to parse primary job description
-                # We use the primary description for initial parsing
-                llm_data = await self._parse_with_llm(title, description)
+                llm_data = await self._parse_with_llm(title, final_description, pay_rate_max)
                 
                 # Map fields
                 job_obj = {
                     "id": j.get("id") or numeric_id,
                     "title": title,
-                    "description": description,
+                    "description": final_description, # Return the effective description
                     "postingDescription": posting_description,
-                    "companyName": j.get("company"),
+                    "clientCompany": j.get("company"),
                     "city": j.get("city", ""),
                     "state": j.get("state", ""),
                     "location": f"{j.get('city', '')}, {j.get('state', '')}".strip(", "),
@@ -216,6 +268,15 @@ class JobDivaService:
                     "education": llm_data.get("education", ""),
                     "questions": llm_data.get("questions", []),
                     "filters": llm_data.get("filters", []),
+                    # Financials
+                    "payRateMin": pay_rate_min,
+                    "payRateMax": pay_rate_max,
+                    "payRateCurrency": pay_rate_currency,
+                    "billRateMin": bill_rate_min,
+                    "billRateMax": bill_rate_max,
+                    "billRateCurrency": bill_rate_currency,
+                    # Onsite Flexibility - check multiple possible fields
+                    "onsiteFlexibility": self._extract_onsite_flexibility(j),
                 }
                 
                 return job_obj
@@ -224,9 +285,9 @@ class JobDivaService:
             logger.error(f"Get Job Error: {e}")
             return None
 
-    async def _parse_with_llm(self, title: str, description: str) -> dict:
+    async def _parse_with_llm(self, title: str, description: str, pay_rate_max: float = None) -> dict:
         """Use LLM to parse job description and extract structured data"""
         from services.llm_parser_service import llm_parser_service
-        return await llm_parser_service.parse_job_description(title, description)
+        return await llm_parser_service.parse_job_description(title, description, pay_rate_max)
 
 jobdiva_service = JobDivaService()

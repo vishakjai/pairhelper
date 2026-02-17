@@ -11,6 +11,7 @@ export async function POST(request: Request) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'x-api-key': process.env.APP_PASSCODE || '',
             },
             body: JSON.stringify({ jobDivaId })
         })

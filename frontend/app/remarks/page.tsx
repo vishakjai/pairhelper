@@ -5,8 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft, Copy, Check } from 'lucide-react'
 import SkillsList from '@/components/SkillsList'
-import QuestionsList from '@/components/QuestionsList'
-import FiltersList from '@/components/FiltersList'
+import EditableCriteriaList from '@/components/EditableCriteriaList'
 import { generateClipboardText } from '@/lib/utils'
 import type {
     IngestFormData,
@@ -17,59 +16,150 @@ import type {
     RemarksFormData
 } from '@/types'
 
-// Default questions for pre-screening
-const DEFAULT_QUESTIONS: Question[] = [
-    { id: crypto.randomUUID(), text: 'Are you actively looking for new opportunities?' },
-    { id: crypto.randomUUID(), text: 'What is your current location?' },
-    { id: crypto.randomUUID(), text: 'Are you open to relocation for this role?' },
-    { id: crypto.randomUUID(), text: 'What is your visa status?' },
-    { id: crypto.randomUUID(), text: 'What is your expected hourly/salary rate?' }
-]
+// Helper to generate Standard Sequence based on Ingest/Job Data
+const generateStandardSequence = (ingest: IngestFormData, job: RequirementSnapshot): { questions: Question[], filters: Filter[] } => {
+    const questions: Question[] = []
+    const filters: Filter[] = []
+
+    const addPair = (qText: string, fText?: string) => {
+        const id = crypto.randomUUID()
+        questions.push({ id, text: qText })
+        if (fText) {
+            filters.push({ id: crypto.randomUUID(), text: fText, linkedQuestionId: id })
+        }
+    }
+
+    // 1. Actively Looking (Always)
+    addPair("Are you actively looking for a new job?", "Must be actively looking")
+
+    // 2. Current Role (Always)
+    addPair("May i know your current role and responsibilities.")
+
+    // 3. Top 4 Skills (Always)
+    addPair("What are your top 4 technical skills?")
+
+    // 4. Hourly Rate (Always)
+    let payFilter = "Rate must be within budget"
+    if (job.payRateMax) {
+        const cap = Math.round(Number(job.payRateMax) * 1.10)
+        payFilter = `Must be within budget (Max: ~ $${cap}/hr)`
+    }
+    addPair("What is your expected hourly rate (U.S.D)?", payFilter)
+
+    // 5. Current Location (Always)
+    addPair("What is your current location?")
+
+    // 6. Currently Working (Always)
+    addPair("Are you currently working?")
+
+    // Check Remote Status
+    const flexibility = (job.onsiteFlexibility || '').toLowerCase()
+    const isRemote = flexibility.includes('remote') || flexibility.includes('100%') ||
+        (job.location || '').toLowerCase().includes('remote') ||
+        (job.description || '').toLowerCase().includes('remote')
+
+    // 7 & 8. Onsite/Relo (Only if NOT Remote)
+    if (!isRemote) {
+        const loc = job.location || "the office"
+        addPair(`Are you open to work onsite? (${loc})`, "Must be open to working onsite")
+        addPair("Are you willing to relocate?", "Must be willing to relocate if required")
+    }
+
+    // 9. Auth (Always)
+    addPair(
+        "Are you legally authorized to work in the United States for any employer without requiring current or future visa sponsorship?",
+        "Must be legally authorized to work in the United States for any employer without requiring current or future visa sponsorship"
+    )
+
+    // 10. W2 Direct check (Ask if role NEEDS W2 i.e. no C2C)
+    // Interpretation: If C2C is NOT in the allowed workAuth list, then it's a W2-only role.
+    const allowsC2C = ingest.workAuth.includes('C2C')
+    if (!allowsC2C) {
+        addPair(
+            "Would you be able to accept W-2 employment directly with Pyramid without the involvement of any other agency?",
+            "Must be able to accept W-2 employment directly with Pyramid without the involvement of any other agency"
+        )
+    }
+
+    // 11. Docs (Always)
+    addPair("If hired, can you provide documentation establishing your identity and authorization to work in the United States as required by law?")
+
+    // 12. C2H (Always)
+    addPair("Are you open for contract to hire position?", "Must be open for contract to hire")
+
+    return { questions, filters }
+}
 
 export default function RemarksPage() {
     const router = useRouter()
     const [mounted, setMounted] = useState(false)
     const [ingestData, setIngestData] = useState<IngestFormData | null>(null)
+    const [snapshot, setSnapshot] = useState<RequirementSnapshot | null>(null)
+
+    // Section A State
     const [skills, setSkills] = useState<Skill[]>([])
     const [education, setEducation] = useState('')
     const [customerName, setCustomerName] = useState('')
-    const [questions, setQuestions] = useState<Question[]>(DEFAULT_QUESTIONS)
-    const [filters, setFilters] = useState<Filter[]>([])
+    const [customerCriteria, setCustomerCriteria] = useState('')
+    const [domainExperience, setDomainExperience] = useState<string[]>([])
+    const [recentJobExperience, setRecentJobExperience] = useState<string[]>([])
+
+    // Unified Section B & C State
+    const [questions, setQuestions] = useState<Question[]>([])
+    const [resumeFilters, setResumeFilters] = useState<Filter[]>([])
+    const [screeningFilters, setScreeningFilters] = useState<Filter[]>([])
+
+    // Customer Filter Toggle
+    const [useCustomerFilter, setUseCustomerFilter] = useState(true)
+
     const [copied, setCopied] = useState(false)
     const [remarksText, setRemarksText] = useState('')
 
-    // Initial generation only
-    useEffect(() => {
-        if (!ingestData) return
-
-        const remarksData: RemarksFormData = {
+    // Generate Payload helper
+    const getPayload = (): RemarksFormData | null => {
+        if (!ingestData) return null
+        return {
             ingestData,
             skills,
             education,
             customerName,
+            customerCriteria,
+            domainExperience,
+            recentJobExperience,
             questions,
-            filters
+            resumeFilters,
+            screeningFilters
         }
+    }
 
-        const text = generateClipboardText(remarksData)
-        setRemarksText(text)
+    // Auto-regeneration whenever dependencies change
+    useEffect(() => {
+        const payload = getPayload()
+        if (payload) {
+            const text = generateClipboardText(payload, useCustomerFilter)
+            setRemarksText(text)
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [ingestData]) // Only run once on mount/ingest data load
+    }, [questions, resumeFilters, screeningFilters, skills, education, domainExperience, recentJobExperience, customerCriteria, useCustomerFilter, ingestData])
 
     const handleRegenerate = () => {
-        if (!ingestData) return
-
-        const remarksData: RemarksFormData = {
-            ingestData,
-            skills,
-            education,
-            customerName,
-            questions,
-            filters
+        const payload = getPayload()
+        if (payload) {
+            const text = generateClipboardText(payload, useCustomerFilter)
+            setRemarksText(text)
         }
+    }
 
-        const text = generateClipboardText(remarksData)
-        setRemarksText(text)
+    const handleQuestionsUpdate = (newQs: Question[]) => {
+        setQuestions(newQs)
+    }
+
+    const handleResumeFiltersUpdate = (newFs: Filter[]) => {
+        setResumeFilters(newFs)
+    }
+
+    const handleScreeningFiltersUpdate = (newFs: Filter[]) => {
+        setScreeningFilters(newFs)
     }
 
     useEffect(() => {
@@ -88,32 +178,90 @@ export default function RemarksPage() {
         const snapshot: RequirementSnapshot = JSON.parse(snapshotStr)
 
         setIngestData(ingestData)
-        setSkills(snapshot.skills)
-        setEducation(snapshot.education)
-        setCustomerName(snapshot.clientCompany || 'Client Company')
+        setSnapshot(snapshot) // Store snapshot in state for reactive access
 
-        // Use LLM-generated questions or fall back to defaults
-        const questionsData: Question[] = (snapshot.questions && snapshot.questions.length > 0)
-            ? snapshot.questions.map(q => ({ id: crypto.randomUUID(), text: q }))
-            : DEFAULT_QUESTIONS
-
-        const filtersData: Filter[] = (snapshot.filters && snapshot.filters.length > 0)
-            ? snapshot.filters.map((f, idx) => ({
-                id: crypto.randomUUID(),
-                text: f,
-                linkedQuestionId: questionsData[idx]?.id || questionsData[0]?.id
+        // Initial setup of Master State (only if not already set)
+        if (skills.length === 0) {
+            const loadedSkills = (snapshot.skills || []).map(s => ({
+                ...s,
+                id: s.id || crypto.randomUUID(),
+                yearsExperience: s.yearsExperience || 1 // Set default to 1 if not present
             }))
-            : [
-                { id: crypto.randomUUID(), text: 'Must be actively job seeking', linkedQuestionId: DEFAULT_QUESTIONS[0].id },
-                { id: crypto.randomUUID(), text: 'Must be in commutable distance or willing to relocate', linkedQuestionId: DEFAULT_QUESTIONS[1].id },
-                { id: crypto.randomUUID(), text: 'Must be willing to relocate if required', linkedQuestionId: DEFAULT_QUESTIONS[2].id },
-                { id: crypto.randomUUID(), text: 'Must have valid work authorization', linkedQuestionId: DEFAULT_QUESTIONS[3].id },
-                { id: crypto.randomUUID(), text: 'Rate must be within budget', linkedQuestionId: DEFAULT_QUESTIONS[4].id },
-            ]
+            setSkills(loadedSkills)
+            setEducation(snapshot.education || '')
+            setCustomerName(snapshot.clientCompany || 'Client Company')
+            const company = snapshot.clientCompany || '[Customer Name]'
+            setCustomerCriteria(`Candidate must NOT be employed with or contracting for ${company}`)
+            setDomainExperience(snapshot.domainExperience || [])
+            setRecentJobExperience(snapshot.recentJobExperience || [])
+        }
+    }, [router, skills.length]);
 
-        setQuestions(questionsData)
-        setFilters(filtersData)
-    }, [router])
+    // REACTIVE SYNC: Update the 3 sections whenever Master State changes
+    useEffect(() => {
+        if (!mounted || !ingestData || !snapshot) return;
+
+        // --- 1. GENERATE RESUME FILTERS ---
+        const resumeFiltersList: Filter[] = []
+        skills.forEach(skill => {
+            const years = skill.yearsExperience || 1
+            const text = `Minimum ${years} years of work experience with '${skill.name}'`
+            resumeFiltersList.push({ id: crypto.randomUUID(), text })
+        })
+
+        domainExperience.forEach(d => {
+            resumeFiltersList.push({ id: crypto.randomUUID(), text: `Must have domain experience in: ${d}` })
+        })
+
+        recentJobExperience.forEach(r => {
+            resumeFiltersList.push({ id: crypto.randomUUID(), text: `Recent experience required: ${r}` })
+        })
+
+        if (education) {
+            const eduText = education.toLowerCase().includes('required') ? education : `${education} required`
+            resumeFiltersList.push({ id: crypto.randomUUID(), text: eduText })
+        }
+
+        if (useCustomerFilter && customerCriteria) {
+            resumeFiltersList.push({ id: crypto.randomUUID(), text: customerCriteria })
+        }
+
+        setResumeFilters(resumeFiltersList)
+
+        // --- 2. GENERATE SCREENING QUESTIONS ---
+        const standard = generateStandardSequence(ingestData, snapshot)
+
+        // Transform Technical Questions
+        const llmTechQuestions: Question[] = (snapshot.questions || []).map((q: string) => {
+            const matchedSkill = skills.find(s => q.toLowerCase().includes(s.name.toLowerCase()))
+            let text = q
+            if (matchedSkill) {
+                const years = matchedSkill.yearsExperience || 1
+                text = `Do you have at least ${years} years of ${matchedSkill.name} experience?`
+            } else {
+                const skillMatch = q.match(/with\s+([A-Za-z0-9\.\+\#]+)/i)
+                if (skillMatch) text = `Do you have experience with ${skillMatch[1]}?`
+            }
+            return { id: crypto.randomUUID(), text }
+        })
+
+        setQuestions([...standard.questions, ...llmTechQuestions])
+
+        // --- 3. GENERATE SCREENING FILTERS ---
+        // LLM filters rephrased with specific user logic
+        const techFilters: Filter[] = (snapshot.filters || []).map((f: string, i: number) => {
+            const matchedSkill = skills.find(s => f.toLowerCase().includes(s.name.toLowerCase()))
+            let text = f
+            if (matchedSkill) {
+                const years = matchedSkill.yearsExperience || 1
+                text = `Must have at least ${years} number of years of experience in ${matchedSkill.name}`
+            }
+            return { id: crypto.randomUUID(), text }
+        })
+
+        setScreeningFilters([...standard.filters, ...techFilters])
+
+    }, [mounted, ingestData, snapshot, skills, education, domainExperience, recentJobExperience, customerCriteria, useCustomerFilter]);
 
     const handleCopyToClipboard = async () => {
         try {
@@ -157,36 +305,64 @@ export default function RemarksPage() {
                             <div>
                                 <span className="text-slate-600">JobDiva Req:</span>{' '}
                                 <span className="font-medium">{ingestData.jobDivaId}</span>
+                                <span className="mx-2 text-slate-300">|</span>
+                                <span className="text-slate-600">Customer:</span>{' '}
+                                <span className="font-medium">{customerName}</span>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                {/* Stacked Layout for Full Width Visibility */}
-                <div className="space-y-8 mb-8">
-                    <section className="bg-white rounded-lg shadow-sm border p-4">
+                <div className="space-y-6 mb-8">
+                    {/* MASTER SECTION: Requirement and Matching Criteria */}
+                    <section className="bg-white rounded-lg shadow-sm border p-6">
+                        <div className="mb-6 border-b border-slate-100 pb-4">
+                            <h2 className="text-xl font-bold text-slate-900 tracking-tight">Requirement and Matching Criteria</h2>
+                            <p className="text-sm text-slate-500 mt-1">Updates here will automatically propagate to the screening sections below.</p>
+                        </div>
                         <SkillsList
                             skills={skills}
                             education={education}
-                            customerName={customerName}
+                            customerCriteria={customerCriteria}
+                            domainExperience={domainExperience}
+                            recentJobExperience={recentJobExperience}
                             onSkillsChange={setSkills}
                             onEducationChange={setEducation}
-                            onCustomerNameChange={setCustomerName}
+                            onCustomerCriteriaChange={setCustomerCriteria}
+                            onDomainExperienceChange={setDomainExperience}
+                            onRecentJobExperienceChange={setRecentJobExperience}
+                            useCustomerFilter={useCustomerFilter}
+                            onUseCustomerFilterChange={setUseCustomerFilter}
                         />
                     </section>
 
-                    <section className="bg-white rounded-lg shadow-sm border p-4">
-                        <QuestionsList
-                            questions={questions}
-                            onQuestionsChange={setQuestions}
+                    {/* Section 1: Resume shortlist – hard filters */}
+                    <section className="bg-white rounded-lg shadow-sm border p-6">
+                        <EditableCriteriaList
+                            title="1. Resume shortlist – hard filters"
+                            items={resumeFilters}
+                            onUpdate={handleResumeFiltersUpdate}
+                            addButtonText="Add Resume Filter"
                         />
                     </section>
 
-                    <section className="bg-white rounded-lg shadow-sm border p-4">
-                        <FiltersList
-                            filters={filters}
-                            questions={questions}
-                            onFiltersChange={setFilters}
+                    {/* Section 2: Screening Questions */}
+                    <section className="bg-white rounded-lg shadow-sm border p-6">
+                        <EditableCriteriaList
+                            title="2. Screening Questions"
+                            items={questions}
+                            onUpdate={handleQuestionsUpdate}
+                            addButtonText="Add Question"
+                        />
+                    </section>
+
+                    {/* Section 3: Screening – Hard Filters */}
+                    <section className="bg-white rounded-lg shadow-sm border p-6">
+                        <EditableCriteriaList
+                            title="3. Screening – Hard Filters"
+                            items={screeningFilters}
+                            onUpdate={handleScreeningFiltersUpdate}
+                            addButtonText="Add Screening Filter"
                         />
                     </section>
                 </div>
@@ -202,8 +378,8 @@ export default function RemarksPage() {
                         </div>
                         <Button
                             onClick={handleRegenerate}
-                            variant="outline"
-                            className="border-blue-200 text-blue-700 hover:bg-blue-50"
+
+                            className="bg-blue-600 text-white hover:bg-blue-700 font-bold px-6"
                         >
                             <svg
                                 xmlns="http://www.w3.org/2000/svg"

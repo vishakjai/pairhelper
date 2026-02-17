@@ -1,0 +1,5 @@
+steps:
+- name: 'gcr.io/cloud-builders/docker'
+  args: [ 'build', '-t', 'gcr.io/pair-helper-485111/pairhelper-frontend', '--build-arg', 'NEXT_PUBLIC_BACKEND_URL=$_BACKEND_URL', '.' ]
+images:
+- 'gcr.io/pair-helper-485111/pairhelper-frontend'

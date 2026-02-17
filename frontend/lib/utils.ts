@@ -6,54 +6,61 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-export function generateClipboardText(data: RemarksFormData): string {
+export function generateClipboardText(data: RemarksFormData, useCustomerFilter: boolean = true): string {
   const lines: string[] = []
 
-  // Header
+  // Header Section
   lines.push("Workflow: Resume Shortlist -> Screening")
+
+  // Recruiter Emails (JSON format)
   if (data.ingestData.recruiterEmails) {
-    lines.push(`Recruiter/HM Emails: ${data.ingestData.recruiterEmails}`)
+    const emails = data.ingestData.recruiterEmails.split(',').map(e => e.trim()).filter(Boolean)
+    lines.push(`Recruiter Emails: ${JSON.stringify(emails)}`)
   }
+
+  lines.push("")
+  lines.push("I have pre-filled agent search query")
   lines.push("")
 
+  // Last Updated Resume (Optional)
+  if (data.ingestData.resumeFreshness) {
+    lines.push(`Last Updated resume: ${data.ingestData.resumeFreshness}`)
+    lines.push("")
+  }
+
+  // Evergreen Job (Only if checked)
+  if (data.ingestData.evergreenJob) {
+    lines.push("Evergreen Job: Yes")
+    lines.push("")
+  }
+
   // Primary Skills
-  const primarySkills = data.skills.map(s => s.name).join(", ")
+  const primarySkills = data.skills.map(s => `[${s.name}]`).join(", ")
   lines.push(`Primary Skills: ${primarySkills}`)
   lines.push("")
 
-  // Resume shortlist – hard filters
+  // 1. Resume shortlist – hard filters
   lines.push("Resume shortlist – hard filters:")
-  data.skills.forEach(skill => {
-    const years = skill.yearsExperience ? ` (${skill.yearsExperience}+ years)` : ""
-    const matchType = skill.matchType === 'Explicit' ? 'Explicit Match' : 'Similar Match'
-    lines.push(`  - ${skill.name}${years} [${matchType}]`)
+  data.resumeFilters.forEach((filter, idx) => {
+    lines.push(`  ${idx + 1}. ${filter.text}`)
   })
-
-  if (data.education) {
-    lines.push(`  - Education: ${data.education}`)
-  }
-
-  // Mandatory filter
-  if (data.customerName) {
-    lines.push(`  - Candidate must NOT be employed with or contracting for ${data.customerName}`)
-  }
   lines.push("")
 
-  // Mode 1 Screening
+  // Mode 1 Screening Label
   lines.push("Mode 1 Screening")
   lines.push("")
 
-  // Screening Questions
+  // 2. Screening Questions
   lines.push("Screening Questions:")
   data.questions.forEach((q, idx) => {
     lines.push(`  ${idx + 1}. ${q.text}`)
   })
   lines.push("")
 
-  // Screening - Hard Filters
+  // 3. Screening – Hard Filters
   lines.push("Screening – Hard Filters:")
-  data.filters.forEach(filter => {
-    lines.push(`  - ${filter.text}`)
+  data.screeningFilters.forEach((filter, idx) => {
+    lines.push(`  ${idx + 1}. ${filter.text}`)
   })
 
   return lines.join("\n")
